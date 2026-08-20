@@ -1,0 +1,32 @@
+{
+  "name": "privbeacon-on-prem",
+  "version": "1.0.0",
+  "description": "PrivBeacon On-Prem Scanner Agent for Raspberry Pi, air-gapped networks, and local labs",
+  "main": "index.js",
+  "bin": {
+    "privbeacon-agent": "./index.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "scan": "node index.js scan",
+    "export": "node index.js export --format json"
+  },
+  "keywords": [
+    "privacy",
+    "gdpr",
+    "scanner",
+    "iot",
+    "raspberry-pi",
+    "on-prem",
+    "privbeacon"
+  ],
+  "author": "Vassbrekke AS",
+  "license": "GPL-2.0-or-later",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Vassbrekke/PrivBeacon-On-Prem.git"
+  },
+  "homepage": "https://privbeacon.com/en/guides/on-prem-agent"
+}

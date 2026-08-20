@@ -1,0 +1,8 @@
+node_modules/
+data/reports.json
+.env
+.env.*
+!.env.example
+*.pem
+.DS_Store
+npm-debug.log*
