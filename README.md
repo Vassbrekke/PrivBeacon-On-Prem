@@ -79,7 +79,7 @@ Reports are stored in `data/reports.json`. No telemetry.
 
 ## License
 
-GPL-2.0-or-later. Copyright (C) 2026 Vassbrekke AS.
+GPL-2.0. Copyright (C) 2026 Vassbrekke AS.
 
 ## Related
 
