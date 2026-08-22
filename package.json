@@ -1,6 +1,6 @@
 {
   "name": "privbeacon-on-prem",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "PrivBeacon On-Prem Scanner Agent for Raspberry Pi, air-gapped networks, and local labs",
   "main": "index.js",
   "bin": {
@@ -11,7 +11,9 @@
   },
   "scripts": {
     "scan": "node index.js scan",
-    "export": "node index.js export --format json"
+    "export": "node index.js export --format json",
+    "sync": "node index.js sync",
+    "serve": "node index.js serve"
   },
   "keywords": [
     "privacy",

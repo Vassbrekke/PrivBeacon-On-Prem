@@ -1,50 +1,47 @@
-# PrivBeacon On-Prem
+# PrivBeacon On-Prem Scanner Agent
 
-Lightweight privacy scanner for **air-gapped networks**, **home labs**, and **Raspberry Pi** deployments.
+Lightweight privacy scanner for **air-gapped networks**, **home labs**, and **Raspberry Pi**. Zero npm dependencies. Node.js 18+.
 
-This is the published source for the PrivBeacon on-prem agent (Vassbrekke AS). Publishing the source lets you inspect it. That is not an independent third-party security audit.
+> **Requires Pro or Enterprise** for dashboard setup, agent API keys, and cloud sync. Local scans and JSON export work without an account.
 
-> **Pro or Enterprise** is required for dashboard setup, agent API keys, and optional cloud sync. Local scans and JSON export work without an account.
+## What it checks
 
-## Why on-prem?
+The agent is a static (no-Playwright) port of the website scanner, sized for small devices:
 
-Some environments cannot send traffic to the cloud:
+- Tracker database (analytics, ads, session replay, CMPs)
+- Third-party hosts, consent banners, privacy / Do Not Sell links
+- Privacy, cookie, and legal page probes
+- 16 regional privacy-law checks and the same scoring formula as the cloud engine
+- Optional GPC (`Sec-GPC: 1`) comparison on single-URL scans
+- LAN / IoT notes (HTTP-only devices, session cookies, HTTP auth)
 
-- Regulated industries (healthcare, finance)
-- Air-gapped development networks
-- Local IoT device audits (smart home, industrial sensors)
+It does **not** run a headless browser, so JavaScript-only banners may be missed. That is the tradeoff that keeps RAM around 50–80MB on a Pi.
 
-The agent runs locally, stores reports on disk, and can optionally sync to your PrivBeacon dashboard when connectivity is available.
-
-## Quick start (Raspberry Pi)
-
-Requires **Node.js 18+**.
+## Quick start
 
 ```bash
 git clone https://github.com/Vassbrekke/PrivBeacon-On-Prem.git
 cd PrivBeacon-On-Prem
-npm install
 
-# Scan a single URL or local device
 node index.js scan --url http://192.168.1.100
+node index.js scan --subnet 192.168.1.0/24 --iot-mode
+node index.js serve --port 8080
 ```
 
-Sign in to [PrivBeacon](https://privbeacon.com) with a **Pro or Enterprise** plan, then open **Dashboard → On-Prem** for your setup guide and agent API key.
+Sign in to [PrivBeacon](https://privbeacon.com) on Pro or Enterprise, then open **Dashboard → On-Prem** for your API key.
 
 ## Commands
 
 ```bash
-# Scan a single URL or local device
-node index.js scan --url http://192.168.1.100
-
-# Scan entire subnet
-node index.js scan --subnet 192.168.1.0/24
-
-# IoT-focused scan (common smart device IPs)
-node index.js scan --subnet 192.168.1.0/24 --iot-mode
-
-# Export reports for manual transfer (air-gapped)
-node index.js export --format json > report.json
+node index.js scan --url https://example.com
+node index.js scan --url http://192.168.1.1 --insecure   # self-signed IoT TLS
+node index.js scan --url http://192.168.1.1 --laws gdpr,ccpa
+node index.js scan --subnet 192.168.1.0/24               # /24 only, ports 80+443
+node index.js scan --subnet 192.168.1.0/24 --iot-mode    # also 8080/8443
+node index.js scan --url http://192.168.1.100 --sync
+node index.js sync                                       # push unsynced reports
+node index.js export --format json
+node index.js serve --port 8080                          # localhost UI
 ```
 
 ## Hardware
@@ -52,30 +49,45 @@ node index.js export --format json > report.json
 | Device | RAM | Storage | Notes |
 |--------|-----|---------|-------|
 | Raspberry Pi 4 | 512MB+ | 1GB SD | Recommended |
-| Raspberry Pi 3 | 1GB | 1GB SD | Works, slower scans |
-| Any Linux x64 | 256MB+ | 100MB | Docker/VM deployments |
+| Raspberry Pi 3 | 1GB | 1GB SD | Works, slower subnet scans |
+| Any Linux x64 | 256MB+ | 100MB | Docker/VM |
 
-## Air-gapped workflow
-
-1. Install the agent on the isolated network
-2. Run subnet scans against local IoT/web endpoints
-3. Export JSON reports to USB
-4. Import into the PrivBeacon dashboard (Pro or Enterprise)
+Subnet scans are limited to IPv4 `/24`–`/32` with 2 concurrent hosts so a Pi is not overwhelmed.
 
 ## Cloud sync (optional)
 
-Nothing leaves the network unless you set both variables. Dashboard setup uses:
+Reports stay in `data/reports.json` until you sync. The cloud **stores** the agent's results — it does not try to re-fetch LAN IPs.
 
 ```bash
-export PRIVBEACON_API_KEY=your_key
-export PRIVBEACON_SYNC_URL=https://privbeacon.com/api/v1/scan
+export PRIVBEACON_API_KEY=pb_live_your_key
+export PRIVBEACON_SYNC_URL=https://privbeacon.com/api/v1/agent/sync
+node index.js scan --url http://192.168.1.100 --sync
+# or later:
+node index.js sync
 ```
 
-Local reports are always written first. Sync is optional and gated by plan.
+You can also put those variables in `agent/.env`. Each synced host uses one dashboard scan credit and appears as an **On-prem** site.
 
-## Data storage
+## Local UI on the Pi
 
-Reports are stored in `data/reports.json`. No telemetry.
+```bash
+node index.js serve --port 8080
+# http://127.0.0.1:8080
+```
+
+To listen on the LAN, set a token (required):
+
+```bash
+export PRIVBEACON_AGENT_TOKEN=a-long-random-string
+node index.js serve --host 0.0.0.0 --port 8080
+```
+
+## Air-gapped workflow
+
+1. Install on the isolated network
+2. Scan URLs or the local `/24`
+3. `node index.js export --format json > report.json` onto USB
+4. Or connect later and `node index.js sync`
 
 ## License
 
