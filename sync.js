@@ -29,6 +29,16 @@ function assertSyncUrl(syncUrl) {
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error("PRIVBEACON_SYNC_URL must be http(s).");
   }
+  const known =
+    parsed.hostname === "privbeacon.com" ||
+    parsed.hostname === "www.privbeacon.com" ||
+    parsed.hostname.endsWith(".privbeacon.com") ||
+    parsed.hostname === "localhost" ||
+    parsed.hostname === "127.0.0.1" ||
+    parsed.hostname === "::1";
+  if (!known) {
+    console.warn(`[PrivBeacon Agent] Syncing to ${parsed.hostname}. Reports will leave this device.`);
+  }
   if (!parsed.pathname.includes("/api/v1/agent/sync")) {
     throw new Error("PRIVBEACON_SYNC_URL must point at /api/v1/agent/sync (see Dashboard → On-Prem).");
   }

@@ -7,7 +7,7 @@ const http = require("http");
 const https = require("https");
 const { runRegionalCompliance, calculateFocusedScore } = require("./compliance");
 
-const AGENT_VERSION = "1.2.0";
+const AGENT_VERSION = "1.2.1";
 const USER_AGENT = `PrivBeacon-Agent/${AGENT_VERSION}`;
 const MAX_HTML_BYTES = 1_200_000;
 const FETCH_TIMEOUT_MS = 10_000;
@@ -18,7 +18,11 @@ const TRACKER_DOMAINS = {
   "google-analytics.com": { vendor: "Google", category: "Analytics", severity: "high" },
   "googletagmanager.com": { vendor: "Google", category: "Tag Manager", severity: "high" },
   "doubleclick.net": { vendor: "Google", category: "Advertising", severity: "high" },
+  "googleadservices.com": { vendor: "Google", category: "Advertising", severity: "high" },
+  "googlesyndication.com": { vendor: "Google", category: "Advertising", severity: "high" },
+  "adservice.google.com": { vendor: "Google", category: "Advertising", severity: "high" },
   "facebook.net": { vendor: "Meta", category: "Social/Ads", severity: "high" },
+  "facebook.com/tr": { vendor: "Meta", category: "Pixel", severity: "high" },
   "connect.facebook.net": { vendor: "Meta", category: "Pixel", severity: "high" },
   "hotjar.com": { vendor: "Hotjar", category: "Session Recording", severity: "high" },
   "mixpanel.com": { vendor: "Mixpanel", category: "Analytics", severity: "medium" },
@@ -49,7 +53,32 @@ const TRACKER_DOMAINS = {
   "cdn.heapanalytics.com": { vendor: "Heap", category: "Analytics", severity: "medium" },
   "plausible.io": { vendor: "Plausible", category: "Privacy-friendly Analytics", severity: "low" },
   "matomo.cloud": { vendor: "Matomo", category: "Analytics", severity: "low" },
+  "bat.bing.com": { vendor: "Microsoft", category: "Ads", severity: "medium" },
+  "mc.yandex.ru": { vendor: "Yandex", category: "Analytics", severity: "medium" },
+  "cdn.mxpnl.com": { vendor: "Mixpanel", category: "Analytics", severity: "medium" },
+  "js.hs-scripts.com": { vendor: "HubSpot", category: "Marketing", severity: "medium" },
 };
+
+const INLINE_TRACKER_SIGNALS = [
+  { test: /\bgtag\s*\(|\bga\s*\(\s*['"]create|['"]G-[A-Z0-9]{6,}/, domain: "gtag-inline", vendor: "Google", category: "Analytics", severity: "high", description: "Google gtag/GA snippet in page source (static)" },
+  { test: /\bfbq\s*\(/, domain: "fbq-inline", vendor: "Meta", category: "Pixel", severity: "high", description: "Meta fbq() snippet in page source (static)" },
+  { test: /\bttq\s*\.(?:load|track|page)\s*\(/, domain: "ttq-inline", vendor: "TikTok", category: "Ads", severity: "high", description: "TikTok ttq snippet in page source (static)" },
+  { test: /\b_paq\s*\.push\s*\(/, domain: "matomo-inline", vendor: "Matomo", category: "Analytics", severity: "low", description: "Matomo _paq snippet in page source (static)" },
+  { test: /\bclarity\s*\(\s*['"]set['"]/, domain: "clarity-inline", vendor: "Microsoft", category: "Analytics", severity: "medium", description: "Microsoft Clarity snippet in page source (static)" },
+];
+
+const FIRST_PARTY_PROXY_PATHS = [
+  { test: /\/gtag\/js|\/gtm\.js$/i, domain: "first-party-gtm", vendor: "Google", category: "Tag Manager", severity: "high", description: "First-party Google tag/GTM path (static)" },
+  { test: /\/analytics\.js$/i, domain: "first-party-ga", vendor: "Google", category: "Analytics", severity: "high", description: "First-party analytics.js path (static)" },
+  { test: /\/fbevents\.js$/i, domain: "first-party-meta", vendor: "Meta", category: "Pixel", severity: "high", description: "First-party Meta pixel path (static)" },
+];
+
+const SCAN_LIMITATIONS = [
+  "static-html: JavaScript-only trackers, CNAME cloaking, and banners rendered after load may be missed",
+  "keyword-checks: regional results are textual signals, not a legal certification",
+  "gpc: compares the first HTML response only",
+  "score: PrivBeacon heuristic, not a percentage of legal compliance",
+];
 
 const CMP_DOMAINS = {
   "onetrust.com": "OneTrust",
@@ -123,6 +152,15 @@ function extractDomain(url) {
   } catch {
     return "";
   }
+}
+
+function isPrivateOrLocalHost(hostname) {
+  const h = String(hostname || "").replace(/^\[|\]$/g, "").toLowerCase();
+  if (!h) return false;
+  if (h === "localhost" || h === "::1" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) {
+    return true;
+  }
+  return /^(10\.|127\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h);
 }
 
 function headerMap(headers) {
@@ -261,16 +299,29 @@ function findTrackers(html, pageUrl) {
 
   const urls = attrMatches(
     html,
-    /(?:src|href|data-src|data-lazy-src|action|data)\s*=\s*["']([^"']+)["']/gi
+    /(?:src|href|srcset|ping|poster|data-src|data-lazy-src|action|data)\s*=\s*["']([^"']+)["']/gi
   );
 
   for (const raw of urls) {
     if (!raw || raw.startsWith("data:") || raw.startsWith("#") || raw.startsWith("mailto:")) continue;
-    if (raw.startsWith("/") && !raw.startsWith("//")) continue;
+    const first = raw.split(/[\s,]/)[0];
     try {
-      const resolved = new URL(raw, pageUrl);
+      const resolved = new URL(first, pageUrl);
       const host = resolved.hostname.replace(/^www\./, "").toLowerCase();
       if (host && pageDomain && host !== pageDomain) thirdParty.add(host);
+      if (host && pageDomain && host === pageDomain) {
+        for (const proxy of FIRST_PARTY_PROXY_PATHS) {
+          if (proxy.test.test(resolved.pathname) && !found.has(proxy.domain)) {
+            found.set(proxy.domain, {
+              domain: proxy.domain,
+              vendor: proxy.vendor,
+              category: proxy.category,
+              severity: proxy.severity,
+              description: proxy.description,
+            });
+          }
+        }
+      }
     } catch {
       /* ignore */
     }
@@ -285,6 +336,17 @@ function findTrackers(html, pageUrl) {
       category: meta.category,
       severity: meta.severity,
       description: `${meta.vendor} ${meta.category} detected via ${domain}`,
+    });
+  }
+
+  for (const signal of INLINE_TRACKER_SIGNALS) {
+    if (!signal.test.test(html) || found.has(signal.domain)) continue;
+    found.set(signal.domain, {
+      domain: signal.domain,
+      vendor: signal.vendor,
+      category: signal.category,
+      severity: signal.severity,
+      description: signal.description,
     });
   }
 
@@ -548,8 +610,13 @@ async function scanWebsite(inputUrl, options = {}) {
     return unreachableResult(String(inputUrl || ""), err.message);
   }
 
+  let insecure = options.insecure === true;
+  if (insecure && !options.insecureAny && !isPrivateOrLocalHost(new URL(scanUrl).hostname)) {
+    insecure = false;
+  }
+
   const page = await fetchPage(scanUrl, {
-    insecure: options.insecure,
+    insecure,
     timeoutMs: options.timeoutMs,
   });
 
@@ -566,7 +633,7 @@ async function scanWebsite(inputUrl, options = {}) {
     ...(consentSignals.legalPageLinks || []).map((l) => l.href),
   ];
   const legal = await fetchLegalPages(scanUrl, extraLegal, {
-    insecure: options.insecure,
+    insecure,
     skipLegal: options.skipLegal === true,
     fast: options.fast === true,
   });
@@ -604,7 +671,7 @@ async function scanWebsite(inputUrl, options = {}) {
 
   if (options.gpc !== false) {
     const gpcPage = await fetchPage(scanUrl, {
-      insecure: options.insecure,
+      insecure,
       timeoutMs: Math.min(options.timeoutMs || FETCH_TIMEOUT_MS, 8000),
       headers: { "Sec-GPC": "1", DNT: "1" },
     });
@@ -616,8 +683,8 @@ async function scanWebsite(inputUrl, options = {}) {
         consentIssues.push({
           id: "gpc_not_respected",
           severity: "low",
-          title: "Trackers unchanged when GPC sent",
-          detail: "The first HTML response still included the same known tracker hosts after Sec-GPC: 1. Scripts that load later in the browser are not compared.",
+          title: "GPC signal: trackers unchanged in first HTML",
+          detail: "This is a lightweight signal, not proof of GPC compliance. The first HTML response still included the same known tracker hosts after Sec-GPC: 1. Scripts that load later in the browser are not compared.",
         });
       }
     }
@@ -651,6 +718,8 @@ async function scanWebsite(inputUrl, options = {}) {
     htmlSnippet: `${PLATFORM_LABELS[platform] || platform} · ${stripTags(html).slice(0, 480)}`,
     legalPagesScanned: legal.urls,
     privacyPagesScanned: legal.urls,
+    limitations: SCAN_LIMITATIONS,
+    scoreMeaning: "PrivBeacon heuristic from static HTML signals — not a legal compliance percentage",
   };
 }
 
@@ -712,6 +781,7 @@ async function scanSubnet(cidr, options = {}) {
     for (const url of schemes) {
       const result = await scanWebsite(url, {
         insecure: options.insecure,
+        insecureAny: options.insecureAny,
         skipLegal: true,
         fast: true,
         gpc: false,
@@ -733,4 +803,5 @@ module.exports = {
   scanSubnet,
   normalizeUrl,
   parseCidr,
+  isPrivateOrLocalHost,
 };

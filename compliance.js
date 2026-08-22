@@ -1,6 +1,6 @@
 /**
- * Lightweight regional compliance + scoring (mirrors src/lib/scanner without Node deps).
- * Keyword-based — no cheerio, no Playwright. Fits Raspberry Pi RAM.
+ * Lightweight regional privacy *signals* + scoring (mirrors src/lib/scanner without Node deps).
+ * Keyword/presence analysis — not a legal certification. No cheerio, no Playwright.
  */
 
 const PRIVACY_LAWS = [
@@ -194,7 +194,7 @@ function runRegionalCompliance(ctx, focusedLaws = []) {
     if (selected && !selected.has(law.id)) continue;
     const checks = law.checks.map(([id, label]) => {
       const result = evaluateCheck(id, ctx);
-      return { id, label, passed: result.passed, detail: result.detail };
+      return { id, label, passed: result.passed, detail: result.detail, method: "keyword-signal" };
     });
     regional.push({
       lawId: law.id,

@@ -6,9 +6,10 @@
 
 const fs = require("fs");
 const http = require("http");
+const https = require("https");
 const path = require("path");
 const { randomUUID } = require("crypto");
-const { scanWebsite, scanSubnet, AGENT_VERSION } = require("./scanner");
+const { scanWebsite, scanSubnet, AGENT_VERSION, isPrivateOrLocalHost, normalizeUrl } = require("./scanner");
 const { syncReports, syncConfig } = require("./sync");
 
 const DATA_DIR = path.join(__dirname, "data");
@@ -93,8 +94,10 @@ function parseLaws(raw) {
 }
 
 function scanOptionsFromArgs(args) {
+  const insecureAny = hasFlag(args, "--insecure-any");
   return {
-    insecure: hasFlag(args, "--insecure"),
+    insecure: hasFlag(args, "--insecure") || insecureAny,
+    insecureAny,
     iotMode: hasFlag(args, "--iot-mode"),
     gpc: !hasFlag(args, "--no-gpc"),
     ports: parsePorts(argValue(args, "--ports")),
@@ -107,7 +110,20 @@ function printScan(result) {
   const issues = result.consentIssues?.length ?? 0;
   const gaps = result.totalComplianceGaps ?? 0;
   console.log(`  ${result.url}`);
-  console.log(`    Score ${result.score}/100 · ${trackers} tracker(s) · ${issues} consent issue(s) · ${gaps} compliance gap(s)`);
+  console.log(`    Score ${result.score}/100 · ${trackers} tracker(s) · ${issues} consent issue(s) · ${gaps} privacy-signal gap(s)`);
+}
+
+function assertInsecureAllowed(target, opts) {
+  if (!opts.insecure || opts.insecureAny) return;
+  let host = String(target).split("/")[0];
+  try {
+    host = new URL(normalizeUrl(target)).hostname;
+  } catch {
+    /* CIDR or raw host */
+  }
+  if (isPrivateOrLocalHost(host)) return;
+  console.error("--insecure is limited to private/LAN hosts. Pass --insecure-any to disable TLS verification for a public URL.");
+  process.exit(1);
 }
 
 async function maybeSync(reports, doSync) {
@@ -147,22 +163,28 @@ async function cmdScan(args) {
   const opts = scanOptionsFromArgs(args);
 
   if (url) {
+    assertInsecureAllowed(url, opts);
+    if (opts.insecure) console.warn("[PrivBeacon Agent] TLS certificate verification is disabled for this scan.");
     console.log(`[PrivBeacon Agent] Scanning ${url}...`);
     const result = await scanWebsite(url, opts);
     const report = wrapReport(result);
     saveReports([report]);
     printScan(result);
+    console.log("    Heuristic from static HTML — not a legal certification.");
     await maybeSync([report], doSync);
     return;
   }
 
   if (subnet) {
+    assertInsecureAllowed(subnet, opts);
+    if (opts.insecure) console.warn("[PrivBeacon Agent] TLS certificate verification is disabled for this scan.");
     console.log(`[PrivBeacon Agent] Scanning subnet ${subnet}${opts.iotMode ? " (IoT ports)" : ""}...`);
     const results = await scanSubnet(subnet, opts);
     const reports = results.map(wrapReport);
     saveReports(reports);
     console.log(`[PrivBeacon Agent] ${results.length} reachable host(s).`);
     for (const r of results) printScan(r);
+    if (results.length) console.log("    Heuristic from static HTML — not a legal certification.");
     await maybeSync(reports, doSync);
     return;
   }
@@ -346,15 +368,22 @@ function cmdServe(args) {
   const port = Number(argValue(args, "--port") || process.env.PORT || 8080);
   const host = argValue(args, "--host") || "127.0.0.1";
   const token = (process.env.PRIVBEACON_AGENT_TOKEN || "").trim();
+  const tlsCert = argValue(args, "--tls-cert") || process.env.PRIVBEACON_TLS_CERT || "";
+  const tlsKey = argValue(args, "--tls-key") || process.env.PRIVBEACON_TLS_KEY || "";
+  const useTls = Boolean(tlsCert && tlsKey);
   if (host !== "127.0.0.1" && host !== "localhost" && !token) {
     console.error("Bind to a non-local host requires PRIVBEACON_AGENT_TOKEN.");
+    process.exit(1);
+  }
+  if (useTls && (!fs.existsSync(tlsCert) || !fs.existsSync(tlsKey))) {
+    console.error("TLS cert/key files were set but could not be read.");
     process.exit(1);
   }
 
   let scanning = false;
   const allowAuthAttempt = authLimiter();
 
-  const server = http.createServer(async (req, res) => {
+  const handler = async (req, res) => {
     const url = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
     const exposed = host !== "127.0.0.1" && host !== "localhost";
     if (exposed) {
@@ -401,7 +430,10 @@ function cmdServe(args) {
         }
         scanning = true;
         try {
-          const result = await scanWebsite(body.url, { insecure: hasFlag(args, "--insecure") });
+          const result = await scanWebsite(body.url, {
+            insecure: hasFlag(args, "--insecure") || hasFlag(args, "--insecure-any"),
+            insecureAny: hasFlag(args, "--insecure-any"),
+          });
           const report = wrapReport(result);
           saveReports([report]);
           json(res, 200, { score: result.score, url: result.url, id: report.id, trackers: result.trackers.length });
@@ -428,11 +460,22 @@ function cmdServe(args) {
         error: invalid ? (err.message === "payload too large" ? "Payload too large" : "Invalid JSON") : "Server error",
       });
     }
-  });
+  };
+
+  const server = useTls
+    ? https.createServer(
+        { cert: fs.readFileSync(tlsCert), key: fs.readFileSync(tlsKey) },
+        handler
+      )
+    : http.createServer(handler);
 
   server.listen(port, host, () => {
-    console.log(`[PrivBeacon Agent] Listening on http://${host}:${port}`);
+    const scheme = useTls ? "https" : "http";
+    console.log(`[PrivBeacon Agent] Listening on ${scheme}://${host}:${port}`);
     if (host === "127.0.0.1") console.log("  Bound to localhost. Use --host 0.0.0.0 and PRIVBEACON_AGENT_TOKEN to share on LAN.");
+    if (host !== "127.0.0.1" && host !== "localhost" && !useTls) {
+      console.warn("  LAN bind without TLS: the agent token travels in cleartext. Pass --tls-cert and --tls-key, or put a reverse proxy in front.");
+    }
   });
 }
 
@@ -446,18 +489,23 @@ Commands:
   scan --subnet 192.168.1.0/24 --iot-mode
                                    Also try 8080/8443
   scan --url <url> --sync          Scan and push to PrivBeacon
-  scan --url <url> --insecure      Allow self-signed TLS (IoT)
+  scan --url <url> --insecure      Allow self-signed TLS on LAN/IoT
+  scan --url <url> --insecure-any  Same, including public HTTPS hosts
   scan --url <url> --laws gdpr,ccpa
                                    Score only selected frameworks
   sync                             Push unsynced local reports
   export --format json             Print reports.json
   serve [--port 8080] [--host 127.0.0.1]
                                    Tiny local UI for the Pi
+  serve --host 0.0.0.0 --tls-cert cert.pem --tls-key key.pem
+                                   LAN UI over HTTPS
 
 Env (optional .env in this folder):
   PRIVBEACON_API_KEY     Agent key from Dashboard → On-Prem
   PRIVBEACON_SYNC_URL    https://privbeacon.com/api/v1/agent/sync
   PRIVBEACON_AGENT_TOKEN Required if serve --host is not localhost
+  PRIVBEACON_TLS_CERT    Optional PEM for serve HTTPS
+  PRIVBEACON_TLS_KEY     Optional PEM for serve HTTPS
 `);
 }
 

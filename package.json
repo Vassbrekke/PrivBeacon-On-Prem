@@ -1,6 +1,6 @@
 {
   "name": "privbeacon-on-prem",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "PrivBeacon On-Prem Scanner Agent for Raspberry Pi, air-gapped networks, and local labs",
   "main": "index.js",
   "bin": {
